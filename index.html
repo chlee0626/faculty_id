@@ -1,0 +1,222 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex, nofollow">
+<title>教師研究 ID 確認</title>
+<link rel="stylesheet" href="style.css">
+<script src="config.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/dist/umd/supabase.js"></script>
+</head>
+<body>
+<div class="wrap">
+  <header class="top">
+    <h1>醫學系教師研究 ID 確認</h1>
+    <span class="sub">Scopus 作者 ID 與 ORCID</span>
+    <span class="right hidden" id="who"><span id="who-email"></span><button class="link" id="btn-logout">登出</button></span>
+  </header>
+
+  <!-- 步驟 1：輸入 Email -->
+  <section class="card" id="step-email">
+    <h2>登入</h2>
+    <p class="hint">請輸入醫學系聯絡清單上的 Email，系統會寄一組驗證碼給您。不需要密碼。</p>
+    <label class="f" for="email">Email</label>
+    <input type="email" id="email" autocomplete="email" inputmode="email" placeholder="name@example.com">
+    <div class="actions"><button class="primary" id="btn-send">寄送驗證碼</button></div>
+    <div class="msg" id="msg-email" role="status"></div>
+  </section>
+
+  <!-- 步驟 2：輸入驗證碼 -->
+  <section class="card hidden" id="step-code">
+    <h2>輸入驗證碼</h2>
+    <p class="hint">驗證碼已寄到 <b id="sent-to"></b>，請在 1 小時內輸入。沒收到請查看垃圾郵件匣。</p>
+    <label class="f" for="code">驗證碼</label>
+    <input type="text" id="code" class="code" inputmode="numeric" autocomplete="one-time-code" maxlength="10" placeholder="••••••">
+    <div class="actions">
+      <button class="primary" id="btn-verify">登入</button>
+      <button id="btn-back">改用其他 Email</button>
+      <button class="link" id="btn-resend">重新寄送</button>
+    </div>
+    <div class="msg" id="msg-code" role="status"></div>
+  </section>
+
+  <!-- 步驟 3：確認資料 -->
+  <section class="hidden" id="step-main">
+    <div class="card">
+      <div class="row" style="justify-content:space-between">
+        <h2 id="t-name" style="margin:0"></h2>
+        <span class="badge" id="t-status"></span>
+      </div>
+      <dl class="kv" style="margin-top:12px">
+        <dt>學科</dt><dd id="t-unit"></dd>
+        <dt>最後更新</dt><dd id="t-updated"></dd>
+      </dl>
+    </div>
+
+    <div class="card">
+      <h2>Scopus 作者 ID</h2>
+      <p class="hint">同一位老師在 Scopus 常有好幾個作者檔，請點「查看」確認每個都是您本人，不是請刪除；漏掉的請按「新增」補上。</p>
+      <div id="scopus-list"></div>
+      <button class="link" id="btn-add">＋ 新增 Scopus 作者 ID</button>
+      <details class="help">
+        <summary>怎麼找自己的 Scopus 作者 ID？</summary>
+        到 <a href="https://www.scopus.com/freelookup/form/author.uri" target="_blank" rel="noopener">Scopus 作者查詢</a> 輸入英文姓氏與名字，點進自己的作者頁，網址中 <code>authorId=</code> 後面那串數字（約 10–11 位）就是作者 ID。
+      </details>
+
+      <h2 style="margin-top:22px">ORCID</h2>
+      <p class="hint">格式為 0000-0000-0000-0000（最後一碼可能是 X）。沒有可留白。</p>
+      <div class="idrow">
+        <input type="text" id="orcid" placeholder="0000-0000-0000-0000" maxlength="19" autocomplete="off">
+        <a id="orcid-link" href="#" target="_blank" rel="noopener" class="hidden">查看</a>
+      </div>
+
+      <label class="f" for="note">備註（選填）</label>
+      <textarea id="note" placeholder="例如：另有一個作者檔掛在舊服務單位、我的英文姓名拼法等"></textarea>
+
+      <div class="actions">
+        <button class="ok" id="btn-confirm">資料正確，確認</button>
+        <button class="primary" id="btn-save" disabled>儲存修改</button>
+      </div>
+      <div class="msg" id="msg-main" role="status"></div>
+    </div>
+    <p class="hint" id="contact"></p>
+  </section>
+</div>
+
+<script>
+(() => {
+  const cfg = window.PORTAL_CONFIG;
+  const sb = window.supabase.createClient(cfg.SUPABASE_URL, cfg.SUPABASE_ANON_KEY);
+  const $ = (id) => document.getElementById(id);
+  const show = (id) => ['step-email', 'step-code', 'step-main'].forEach((s) => $(s).classList.toggle('hidden', s !== id));
+  const say = (id, text, kind) => { const el = $(id); el.textContent = text || ''; el.className = 'msg' + (kind ? ' ' + kind : ''); };
+  $('contact').textContent = '有問題請聯絡 ' + cfg.OFFICE_CONTACT + '。';
+
+  let email = '';
+  let rec = null;   // 目前資料庫裡的資料
+  const ORCID_RE = /^\d{4}-\d{4}-\d{4}-\d{3}[\dX]$/;
+  const orcidOk = (o) => {
+    if (!ORCID_RE.test(o)) return false;
+    const d = o.replace(/-/g, ''); let t = 0;
+    for (let i = 0; i < 15; i++) t = (t + Number(d[i])) * 2;
+    const r = (12 - (t % 11)) % 11;
+    return (r === 10 ? 'X' : String(r)) === d[15];
+  };
+  const normOrcid = (v) => {
+    const s = v.toUpperCase().replace(/[^0-9X]/g, '');
+    return s.length === 16 ? s.replace(/(.{4})(.{4})(.{4})(.{4})/, '$1-$2-$3-$4') : v.trim().toUpperCase();
+  };
+
+  // ---------- 登入 ----------
+  async function sendCode() {
+    email = $('email').value.trim().toLowerCase();
+    if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) return say('msg-email', '請輸入正確的 Email。', 'err');
+    $('btn-send').disabled = true; say('msg-email', '確認中…');
+    try {
+      const { data: listed, error: e1 } = await sb.rpc('fid_is_listed_email', { p_email: email });
+      if (e1) throw e1;
+      if (!listed) { say('msg-email', '這個 Email 不在名單上。請改用醫學系聯絡清單上的 Email，或聯絡 ' + cfg.OFFICE_CONTACT + '。', 'err'); return; }
+      const { error } = await sb.auth.signInWithOtp({ email, options: { shouldCreateUser: true } });
+      if (error) throw error;
+      $('sent-to').textContent = email; say('msg-email', ''); show('step-code'); $('code').focus();
+    } catch (e) {
+      say('msg-email', /rate|seconds/i.test(e.message || '') ? '寄送太頻繁，請稍候一分鐘再試。' : '寄送失敗：' + (e.message || e), 'err');
+    } finally { $('btn-send').disabled = false; }
+  }
+  async function verify() {
+    const token = $('code').value.replace(/\D/g, '');
+    if (token.length < 6) return say('msg-code', '請輸入信中的驗證碼。', 'err');
+    $('btn-verify').disabled = true; say('msg-code', '登入中…');
+    const { error } = await sb.auth.verifyOtp({ email, token, type: 'email' });
+    $('btn-verify').disabled = false;
+    if (error) return say('msg-code', '驗證碼不正確或已過期，請重新寄送。', 'err');
+    say('msg-code', ''); await load();
+  }
+  $('btn-send').onclick = sendCode;
+  $('email').addEventListener('keydown', (e) => { if (e.key === 'Enter') sendCode(); });
+  $('btn-verify').onclick = verify;
+  $('code').addEventListener('keydown', (e) => { if (e.key === 'Enter') verify(); });
+  $('btn-back').onclick = () => { show('step-email'); $('code').value = ''; };
+  $('btn-resend').onclick = async () => { $('code').value = ''; show('step-email'); $('email').value = email; await sendCode(); };
+  $('btn-logout').onclick = async () => { await sb.auth.signOut(); location.reload(); };
+
+  // ---------- 載入與顯示 ----------
+  async function load() {
+    const { data: { session } } = await sb.auth.getSession();
+    if (!session) { show('step-email'); return; }
+    $('who').classList.remove('hidden'); $('who-email').textContent = session.user.email;
+    const { data, error } = await sb.from('fid_faculty').select('pid,name,unit,scopus_ids,orcid,status,note,updated_at').limit(1);
+    if (error || !data || !data.length) {
+      show('step-main'); $('t-name').textContent = '找不到您的資料';
+      say('msg-main', '這個 Email 沒有對應的教師資料，請聯絡 ' + cfg.OFFICE_CONTACT + '。', 'err');
+      ['btn-confirm', 'btn-save', 'btn-add'].forEach((b) => ($(b).disabled = true));
+      return;
+    }
+    rec = data[0]; render(); show('step-main');
+  }
+  function render() {
+    $('t-name').textContent = rec.name + ' 老師';
+    $('t-unit').textContent = rec.unit || '—';
+    $('t-updated').textContent = rec.updated_at ? new Date(rec.updated_at).toLocaleString('zh-TW', { hour12: false }) : '—';
+    const st = $('t-status'); st.textContent = rec.status; st.className = 'badge s-' + rec.status;
+    const box = $('scopus-list'); box.replaceChildren();
+    const ids = rec.scopus_ids && rec.scopus_ids.length ? rec.scopus_ids : [];
+    if (!ids.length) addRow('');
+    ids.forEach((id) => addRow(id));
+    $('orcid').value = rec.orcid || ''; updateOrcidLink();
+    $('note').value = rec.note || '';
+    refreshSave();
+  }
+  function addRow(val) {
+    const row = document.createElement('div'); row.className = 'idrow';
+    const inp = document.createElement('input'); inp.type = 'text'; inp.inputMode = 'numeric'; inp.value = val; inp.placeholder = '例如 56857094900'; inp.maxLength = 12;
+    const a = document.createElement('a'); a.target = '_blank'; a.rel = 'noopener'; a.textContent = '查看';
+    const del = document.createElement('button'); del.className = 'link'; del.textContent = '刪除'; del.type = 'button';
+    const sync = () => { const v = inp.value.trim(); a.href = 'https://www.scopus.com/authid/detail.uri?authorId=' + encodeURIComponent(v); a.classList.toggle('hidden', !/^\d{8,12}$/.test(v)); refreshSave(); };
+    inp.addEventListener('input', sync);
+    del.onclick = () => { row.remove(); if (!$('scopus-list').children.length) addRow(''); refreshSave(); };
+    row.append(inp, a, del); $('scopus-list').append(row); sync();
+  }
+  $('btn-add').onclick = () => { addRow(''); $('scopus-list').lastElementChild.querySelector('input').focus(); };
+  function updateOrcidLink() {
+    const v = normOrcid($('orcid').value); const a = $('orcid-link');
+    a.href = 'https://orcid.org/' + v; a.classList.toggle('hidden', !orcidOk(v));
+  }
+  $('orcid').addEventListener('input', () => { updateOrcidLink(); refreshSave(); });
+  $('orcid').addEventListener('blur', () => { $('orcid').value = normOrcid($('orcid').value); updateOrcidLink(); refreshSave(); });
+
+  const currentIds = () => [...new Set([...$('scopus-list').querySelectorAll('input')].map((i) => i.value.trim()).filter(Boolean))].sort();
+  const changed = () => rec && (JSON.stringify(currentIds()) !== JSON.stringify([...(rec.scopus_ids || [])].sort())
+    || normOrcid($('orcid').value) !== (rec.orcid || ''));
+  function refreshSave() {
+    const c = changed();
+    $('btn-save').disabled = !c;
+    $('btn-confirm').disabled = !!c;
+    $('btn-confirm').title = c ? '您已修改內容，請按「儲存修改」' : '';
+  }
+
+  // ---------- 送出 ----------
+  $('btn-confirm').onclick = async () => {
+    $('btn-confirm').disabled = true; say('msg-main', '送出中…');
+    const { error } = await sb.rpc('fid_confirm_my_ids', { p_note: $('note').value });
+    if (error) { say('msg-main', '送出失敗：' + error.message, 'err'); refreshSave(); return; }
+    await load(); say('msg-main', '已確認，謝謝老師！之後若有變動，可隨時回來修改。', 'ok');
+  };
+  $('btn-save').onclick = async () => {
+    const ids = currentIds();
+    const bad = ids.filter((x) => !/^\d{8,12}$/.test(x));
+    if (bad.length) return say('msg-main', 'Scopus 作者 ID 應為 8–12 位數字：' + bad.join('、'), 'err');
+    const o = normOrcid($('orcid').value);
+    if (o && !orcidOk(o)) return say('msg-main', 'ORCID 格式或檢查碼不正確，請再確認。', 'err');
+    $('btn-save').disabled = true; say('msg-main', '儲存中…');
+    const { error } = await sb.rpc('fid_update_my_ids', { p_scopus_ids: ids, p_orcid: o, p_note: $('note').value });
+    if (error) { say('msg-main', '儲存失敗：' + error.message, 'err'); refreshSave(); return; }
+    await load(); say('msg-main', '已儲存修改，謝謝老師！醫學系將依新資料更新。', 'ok');
+  };
+
+  load();
+})();
+</script>
+</body>
+</html>

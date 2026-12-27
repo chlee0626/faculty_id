@@ -1,0 +1,185 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex, nofollow">
+<title>教師研究 ID 管理</title>
+<link rel="stylesheet" href="style.css">
+<script src="config.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/dist/umd/supabase.js"></script>
+</head>
+<body>
+<div class="wrap wide">
+  <header class="top">
+    <h1>教師研究 ID 管理</h1>
+    <span class="sub">回覆狀況與修改紀錄</span>
+    <span class="right hidden" id="who"><span id="who-email"></span><button class="link" id="btn-logout">登出</button></span>
+  </header>
+
+  <section class="card" id="step-email" style="max-width:480px">
+    <h2>管理者登入</h2>
+    <label class="f" for="email">Email</label>
+    <input type="email" id="email" autocomplete="email">
+    <div class="actions"><button class="primary" id="btn-send">寄送驗證碼</button></div>
+    <div id="code-box" class="hidden">
+      <label class="f" for="code">驗證碼</label>
+      <input type="text" id="code" class="code" inputmode="numeric" autocomplete="one-time-code" maxlength="10">
+      <div class="actions"><button class="primary" id="btn-verify">登入</button></div>
+    </div>
+    <div class="msg" id="msg-login" role="status"></div>
+  </section>
+
+  <section class="hidden" id="main">
+    <div class="stats" id="stats"></div>
+    <div class="toolbar">
+      <input type="search" id="q" placeholder="搜尋姓名、學科、Email、ID">
+      <select id="f-status"><option value="">全部狀態</option><option>未確認</option><option>已確認</option><option>已修改</option></select>
+      <select id="f-unit"><option value="">全部學科</option></select>
+      <button id="btn-csv">匯出 CSV</button>
+      <button id="btn-json" title="給研究量能儀表板更新用">匯出儀表板用 JSON</button>
+      <button id="btn-reload">重新整理</button>
+    </div>
+    <div class="tablebox">
+      <table>
+        <thead><tr><th>代號</th><th>姓名</th><th>學科</th><th>狀態</th><th>Scopus 作者 ID</th><th>ORCID</th><th>Email</th><th>更新時間</th><th>備註</th></tr></thead>
+        <tbody id="tbody"></tbody>
+      </table>
+    </div>
+    <p class="hint" id="count" style="margin-top:8px"></p>
+
+    <section class="card hidden" id="detail" style="margin-top:16px">
+      <div class="row" style="justify-content:space-between"><h2 id="d-title" style="margin:0"></h2><button class="link" id="d-close">關閉</button></div>
+      <label class="f" for="d-email">登入 Email（老師登不進來時可在這裡更正）</label>
+      <input type="email" id="d-email">
+      <label class="f" for="d-scopus">Scopus 作者 ID（多個請用逗號分隔）</label>
+      <input type="text" id="d-scopus">
+      <label class="f" for="d-orcid">ORCID</label>
+      <input type="text" id="d-orcid">
+      <label class="f" for="d-status">狀態</label>
+      <select id="d-status"><option>未確認</option><option>已確認</option><option>已修改</option></select>
+      <div class="actions"><button class="primary" id="d-save">儲存</button></div>
+      <div class="msg" id="d-msg"></div>
+      <h2 style="margin-top:20px">修改紀錄</h2>
+      <div id="d-log"></div>
+    </section>
+  </section>
+</div>
+
+<script>
+(() => {
+  const cfg = window.PORTAL_CONFIG;
+  const sb = window.supabase.createClient(cfg.SUPABASE_URL, cfg.SUPABASE_ANON_KEY);
+  const $ = (id) => document.getElementById(id);
+  const say = (id, t, k) => { $(id).textContent = t || ''; $(id).className = 'msg' + (k ? ' ' + k : ''); };
+  const fmt = (t) => (t ? new Date(t).toLocaleString('zh-TW', { hour12: false }) : '—');
+  let rows = [], sel = null;
+
+  $('btn-send').onclick = async () => {
+    const email = $('email').value.trim().toLowerCase();
+    const { error } = await sb.auth.signInWithOtp({ email, options: { shouldCreateUser: true } });
+    if (error) return say('msg-login', '寄送失敗：' + error.message, 'err');
+    $('code-box').classList.remove('hidden'); say('msg-login', '驗證碼已寄出。');
+  };
+  $('btn-verify').onclick = async () => {
+    const { error } = await sb.auth.verifyOtp({ email: $('email').value.trim().toLowerCase(), token: $('code').value.replace(/\D/g, ''), type: 'email' });
+    if (error) return say('msg-login', '驗證碼不正確或已過期。', 'err');
+    init();
+  };
+  $('btn-logout').onclick = async () => { await sb.auth.signOut(); location.reload(); };
+
+  async function init() {
+    const { data: { session } } = await sb.auth.getSession();
+    if (!session) return;
+    const { data: isAdmin } = await sb.rpc('fid_is_admin');
+    if (!isAdmin) { say('msg-login', '這個帳號沒有管理權限。', 'err'); await sb.auth.signOut(); return; }
+    $('step-email').classList.add('hidden'); $('main').classList.remove('hidden');
+    $('who').classList.remove('hidden'); $('who-email').textContent = session.user.email;
+    await reload();
+  }
+  async function reload() {
+    const { data, error } = await sb.from('fid_faculty').select('*').order('pid');
+    if (error) return alert('讀取失敗：' + error.message);
+    rows = data;
+    const units = [...new Set(rows.map((r) => r.unit).filter(Boolean))].sort((a, b) => a.localeCompare(b, 'zh-Hant'));
+    const cur = $('f-unit').value;
+    $('f-unit').replaceChildren(new Option('全部學科', ''), ...units.map((u) => new Option(u, u))); $('f-unit').value = cur;
+    const c = (s) => rows.filter((r) => r.status === s).length;
+    $('stats').innerHTML = '';
+    [['教師總數', rows.length], ['已確認', c('已確認')], ['已修改', c('已修改')], ['未確認', c('未確認')],
+     ['回覆率', rows.length ? Math.round(((rows.length - c('未確認')) / rows.length) * 100) + '%' : '—']]
+      .forEach(([l, n]) => { const d = document.createElement('div'); d.className = 'stat'; d.innerHTML = '<div class="n"></div><div class="l"></div>'; d.firstChild.textContent = n; d.lastChild.textContent = l; $('stats').append(d); });
+    draw();
+  }
+  function filtered() {
+    const q = $('q').value.trim().toLowerCase(), st = $('f-status').value, u = $('f-unit').value;
+    return rows.filter((r) => (!st || r.status === st) && (!u || r.unit === u)
+      && (!q || [r.pid, r.name, r.unit, r.email, r.orcid, (r.scopus_ids || []).join(' '), r.note].join(' ').toLowerCase().includes(q)));
+  }
+  function draw() {
+    const tb = $('tbody'); tb.replaceChildren();
+    const list = filtered();
+    for (const r of list) {
+      const tr = tb.insertRow(); tr.onclick = () => openDetail(r.pid);
+      const vals = [r.pid, r.name, r.unit, null, (r.scopus_ids || []).join(', '), r.orcid || '', r.email, fmt(r.updated_at), r.note || ''];
+      vals.forEach((v, i) => {
+        const td = tr.insertCell();
+        if (i === 3) { const b = document.createElement('span'); b.className = 'badge s-' + r.status; b.textContent = r.status; td.append(b); }
+        else { td.textContent = v ?? ''; if (i === 4 || i === 5) td.className = 'mono'; }
+      });
+    }
+    $('count').textContent = `顯示 ${list.length} / ${rows.length} 位`;
+  }
+  ['q', 'f-status', 'f-unit'].forEach((id) => $(id).addEventListener('input', draw));
+  $('btn-reload').onclick = reload;
+
+  async function openDetail(pid) {
+    sel = rows.find((r) => r.pid === pid); if (!sel) return;
+    $('detail').classList.remove('hidden');
+    $('d-title').textContent = `${sel.name}（${sel.pid}）`;
+    $('d-email').value = sel.email; $('d-scopus').value = (sel.scopus_ids || []).join(', ');
+    $('d-orcid').value = sel.orcid || ''; $('d-status').value = sel.status; say('d-msg', '');
+    const { data } = await sb.from('fid_change_log').select('*').eq('pid', pid).order('changed_at', { ascending: false });
+    const box = $('d-log'); box.replaceChildren();
+    if (!data || !data.length) { box.innerHTML = '<p class="empty">尚無紀錄</p>'; }
+    for (const l of data || []) {
+      const d = document.createElement('div'); d.className = 'log';
+      const o = l.old_values || {}, n = l.new_values || {};
+      const diffs = ['scopus_ids', 'orcid', 'status', 'email', 'note'].filter((k) => JSON.stringify(o[k]) !== JSON.stringify(n[k]))
+        .map((k) => `${{ scopus_ids: 'Scopus', orcid: 'ORCID', status: '狀態', email: 'Email', note: '備註' }[k]}：${fmtV(o[k])} → ${fmtV(n[k])}`);
+      d.textContent = `${fmt(l.changed_at)}　${l.changed_by || ''}　${{ confirm: '確認', update: '修改', admin_update: '管理者修改' }[l.action] || l.action}　${diffs.join('；')}`;
+      box.append(d);
+    }
+    $('detail').scrollIntoView({ behavior: 'smooth' });
+  }
+  const fmtV = (v) => (Array.isArray(v) ? v.join(', ') || '（空）' : v == null || v === '' ? '（空）' : v);
+  $('d-close').onclick = () => $('detail').classList.add('hidden');
+  $('d-save').onclick = async () => {
+    const ids = $('d-scopus').value.split(/[,，\s]+/).map((s) => s.trim()).filter(Boolean);
+    const { error } = await sb.rpc('fid_admin_update', { p_pid: sel.pid, p_email: $('d-email').value, p_scopus_ids: ids, p_orcid: $('d-orcid').value, p_status: $('d-status').value });
+    if (error) return say('d-msg', '儲存失敗：' + error.message, 'err');
+    say('d-msg', '已儲存。', 'ok'); const pid = sel.pid; await reload(); openDetail(pid);
+  };
+
+  function download(name, text, type) {
+    const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([text], { type })); a.download = name; a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+  }
+  const stamp = () => new Date().toISOString().slice(0, 10).replace(/-/g, '');
+  $('btn-csv').onclick = () => {
+    const head = ['系統代號', '姓名', '學科', '狀態', 'Scopus 作者 ID', 'ORCID', 'Email', '更新時間', '確認時間', '備註'];
+    const esc = (v) => '"' + String(v ?? '').replace(/"/g, '""') + '"';
+    const lines = [head.map(esc).join(',')].concat(filtered().map((r) =>
+      [r.pid, r.name, r.unit, r.status, (r.scopus_ids || []).join(' / '), r.orcid, r.email, fmt(r.updated_at), fmt(r.confirmed_at), r.note].map(esc).join(',')));
+    download(`教師研究ID_${stamp()}.csv`, '\ufeff' + lines.join('\r\n'), 'text/csv;charset=utf-8');
+  };
+  $('btn-json').onclick = () => {
+    const out = rows.map((r) => ({ pid: r.pid, name: r.name, scopus_ids: r.scopus_ids || [], orcid: r.orcid || '', status: r.status, note: r.note || '', updated_at: r.updated_at }));
+    download(`faculty_ids_${stamp()}.json`, JSON.stringify({ exported_at: new Date().toISOString(), rows: out }, null, 1), 'application/json');
+  };
+
+  init();
+})();
+</script>
+</body>
+</html>
